@@ -1,80 +1,73 @@
+"""Run the walk-forward OU mean-reversion backtest on real daily prices.
+
+Example:
+    python main.py --symbol AAPL --start 2015-01-01 --end 2024-12-31
+"""
+import argparse
+
 import pandas as pd
 import yfinance as yf
-from core.estimator import estimate_ou_params
-from core.strategy import mean_reversion_signals
-from core.backtester import run_backtest
-from core.visualizer import plot_signals, plot_portfolio
 
-def get_data(symbol, start, end):
-    """
-    Fetch historical stock data from Yahoo Finance.
-    :param symbol: Stock symbol
-    :param start: Start date (YYYY-MM-DD)
-    :param end: End date (YYYY-MM-DD)
-    :return: Series of closing prices with clean datetime index
-    """
-    df = yf.download(symbol, start=start, end=end)
-    
-    # Imprimir información del DataFrame para debug
-    print("\nColumnas disponibles:", df.columns.tolist())
-    
-    # Manejar MultiIndex en columnas
-    if isinstance(df.columns, pd.MultiIndex):
-        # Si tenemos un MultiIndex, tomamos la columna 'Close' del primer nivel
-        if 'Close' in df.columns.get_level_values(0):
-            df = df['Close']  # Esto selecciona la columna 'Close' para todos los tickers
-        else:
-            raise ValueError("No se encontró la columna 'Close' en los datos")
-    else:
-        # Si no es MultiIndex, intentamos acceder directamente
-        if 'Close' in df.columns:
-            df = df['Close']
-        else:
-            raise ValueError("No se encontró la columna 'Close' en los datos")
-    
-    # Si df es un DataFrame (múltiples tickers), tomamos solo la primera columna
-    if isinstance(df, pd.DataFrame):
-        close = df.iloc[:, 0]
-    else:
-        close = df
-    
+from core.backtester import performance_summary, run_backtest
+from core.strategy import mean_reversion_positions, rolling_ou_zscores
+
+
+def get_data(symbol: str, start: str, end: str) -> pd.Series:
+    """Daily closes adjusted for splits and dividends, from Yahoo Finance."""
+    df = yf.download(symbol, start=start, end=end, auto_adjust=True, progress=False)
+    if df is None or df.empty:
+        raise ValueError(f"No data returned for {symbol}")
+    close = df["Close"]
+    if isinstance(close, pd.DataFrame):  # yfinance may return one column per ticker
+        close = close.iloc[:, 0]
     close = close.dropna()
     close.index = pd.to_datetime(close.index)
-    
-    return close
+    return close.rename(symbol)
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    p.add_argument("--symbol", default="AAPL")
+    p.add_argument("--start", default="2015-01-01")
+    p.add_argument("--end", default="2024-12-31")
+    p.add_argument("--window", type=int, default=252, help="days used to fit the OU model")
+    p.add_argument("--entry", type=float, default=1.0, help="entry threshold in eq. std")
+    p.add_argument("--cost-bps", type=float, default=5.0, help="cost per unit traded, in bps")
+    p.add_argument("--execution-lag", type=int, default=1, help="days between decision and fill")
+    p.add_argument("--plot", action="store_true", help="show charts")
+    return p.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    prices = get_data(args.symbol, args.start, args.end)
+
+    zscores = rolling_ou_zscores(prices, window=args.window)
+    targets = mean_reversion_positions(zscores["z"], entry=args.entry)
+    results = run_backtest(prices, targets, cost_bps=args.cost_bps,
+                           execution_lag=args.execution_lag)
+
+    # Compare only the period where the strategy could trade (after the first window).
+    live = results.iloc[args.window:]
+    strategy = performance_summary(live["strategy_return"], live["position"])
+    buy_hold = performance_summary(live["asset_return"])
+
+    print(f"\n{args.symbol}  {live.index[0].date()} -> {live.index[-1].date()}  "
+          f"({len(live)} days)")
+    print(f"window={args.window}  entry=±{args.entry}  cost={args.cost_bps} bps  "
+          f"execution_lag={args.execution_lag}\n")
+    table = pd.DataFrame({"strategy": strategy, "buy_and_hold": buy_hold})
+    print(table.round(2).fillna("").to_string())
+    mean_reverting = zscores["z"].iloc[args.window - 1:].notna().mean() * 100
+    print(f"\nDays where the fitted model showed mean reversion: {mean_reverting:.0f}%")
+    print(f"Median half-life of deviations: {zscores['half_life'].median():.0f} days")
+
+    if args.plot:
+        from core.visualizer import plot_portfolio, plot_signals
+
+        plot_signals(prices, zscores, entry=args.entry)
+        plot_portfolio(results)
+
 
 if __name__ == "__main__":
-    # Get data
-    symbol = 'AAPL'
-    prices = get_data(symbol, '2020-01-01', '2023-01-01')
-
-    # Estimate OU parameters
-    mu, theta, sigma = estimate_ou_params(prices)
-
-    # Generate trading signals
-    signals = mean_reversion_signals(prices, mu, sigma, threshold=1)
-
-    # Run backtest
-    portfolio = run_backtest(prices, signals)
-
-    # Visualize results
-    plot_signals(prices, signals, mu, sigma)
-    plot_portfolio(portfolio)
-
-    # Print summary
-    print("\n===== Mean Reversion Strategy Backtest Summary =====")
-    print(f"Symbol: {symbol}")
-    print(f"Date Range: {prices.index.min().date()} to {prices.index.max().date()}")
-    print(f"Total Trading Days: {len(prices)}")
-    print(f"Initial Capital: 10000")
-    print(f"Final Portfolio Value: {portfolio.iloc[-1]:.2f}")
-    print(f"Total Return: {(portfolio.iloc[-1] - 10000) / 10000 * 100:.2f}%")
-    print(f"\nEstimated Parameters:\n  mu: {mu:.2f}\n  theta: {theta:.2f}\n  sigma: {sigma:.2f}")
-    print("\nData Summary:")
-    print(prices.describe())
-    print("\nSignals Summary:")
-    print(signals.value_counts())
-    print(signals.describe())
-    print("\nPortfolio Summary:")
-    print(portfolio.describe())
-    print("===================================================\n")
+    main()
