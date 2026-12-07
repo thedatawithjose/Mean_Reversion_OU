@@ -1,128 +1,92 @@
-# Mean Reversion Trading Strategy 📈
-![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)
-![License](https://img.shields.io/badge/license-MIT-green.svg)
-[![Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/josetraderx/mean_reversion_OU/main)
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/josetraderx/mean_reversion_OU/blob/main/mean_reversion_demo.ipynb)
+# Mean Reversion with an Ornstein-Uhlenbeck Model
 
-A sophisticated implementation of a mean-reversion trading bot using real market data and the Ornstein-Uhlenbeck process for optimal entry/exit points.
+[![Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/thedatawithjose/Mean_Reversion_OU/main?labpath=mean_reversion_demo.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/thedatawithjose/Mean_Reversion_OU/blob/main/mean_reversion_demo.ipynb)
 
-## 🌐 Try it Online
-**No installation required!** You can run this project directly in your browser:
+A walk-forward backtest of a mean-reversion rule. At each close it fits an Ornstein-Uhlenbeck (OU) model to the **past year of prices only**, measures how far price sits from the fitted mean, and trades back toward it.
 
-- **📊 Interactive Demo**: Click the Binder badge above to launch a full Python environment
-- **🚀 Quick Start**: Use the Colab badge for a guided notebook experience
-- **⚡ Live Demo**: [View sample results](https://josetraderx.github.io/mean_reversion_OU/) (GitHub Pages)
+The goal is an honest measurement, not a profitable strategy. The backtest uses no future data, fills one day late and pays costs. On real stocks the result may well be a loss, and that is a valid answer.
 
-## 🚀 Features
-- **Advanced OU Parameter Estimation**
-  - Maximum Likelihood estimation
-  - Robust statistical analysis
-  - Adaptive parameter updates
-- **Smart Signal Generation**
-  - Buy/Sell signals based on mean deviations
-  - Statistical confidence thresholds
-  - Dynamic position sizing
-- **Comprehensive Backtesting**
-  - Portfolio performance tracking
-  - Risk metrics calculation
-  - Transaction cost modeling
-- **Rich Visualizations**
-  - Price and signal plots
-  - Performance analytics
-  - Real-time monitoring
+## The idea in one paragraph
 
-## 🏗️ Project Structure
-```plaintext
-mean_reversion/
-├── core/
-│   ├── estimator.py     # OU parameter estimation
-│   ├── strategy.py      # Trading signal generation
-│   ├── backtester.py    # Backtesting engine
-│   └── visualizer.py    # Plotting and analytics
-├── main.py              # Main execution script
-├── mean_reversion_demo.ipynb  # Interactive notebook
-├── requirements.txt     # Project dependencies
-├── runtime.txt          # Python version for Binder
-└── README.md           # Documentation
+An OU process is a price that gets pulled back to a mean level `mu`, like a rubber band. Three numbers describe it: `mu` (where the band is anchored), `theta` (how hard it pulls back, also shown as a **half-life** in days) and the equilibrium standard deviation (how far price usually wanders from `mu`). If a stock really behaved this way, buying when price is stretched far below `mu` and selling when it is far above would make money. Most stock prices behave closer to a random walk, which has no anchor at all.
+
+## How the backtest avoids fooling itself
+
+| Step | What happens | Why it matters |
+|---|---|---|
+| Fit | At the close of day *t*, fit OU on days *t-251 … t* | The model never sees later prices. A test checks that changing future prices leaves past decisions untouched. |
+| No model, no trade | If the fitted window shows no mean reversion, stay flat | Avoids forcing trades on a series with no anchor. |
+| Signal | z = (price − mu) / equilibrium std. Long below −1, short above +1, exit at 0 | Bands are measured in the right unit: distance from the mean, not daily noise. |
+| Execution | Trade fills at the next day's close | Conservative. `--execution-lag 0` assumes market-on-close fills. |
+| Costs | 5 bps per unit of position traded (a long-to-short flip pays twice) | Frequent trading is not free. |
+| Comparison | Same period against buy and hold | A strategy should beat simply owning the asset. |
+
+## Sanity check on simulated data
+
+Before trusting results on real prices, the method is run on data where the right answer is known: 10 simulated price series that truly mean-revert (OU) and 10 random walks, 10 years each.
+
+```
+$ python examples/synthetic_check.py
+10 seeds, 2520 days each, window 252, entry ±1, 5 bps, 1-day lag
+
+                     median_cagr_pct  median_sharpe seeds_profitable  median_trades
+series
+OU (mean-reverting)            37.29           1.81            10/10           55.5
+random walk                    -3.12          -0.07             4/10           38.0
 ```
 
-## 🔧 Installation
+When mean reversion exists, the strategy finds it every time. On a random walk it is a coin flip that loses slightly after costs. So the question for a real stock is not "does the code work" but "does this stock actually mean-revert".
 
-### Option 1: Run Online (Recommended for quick testing)
-1. Click the **Binder** badge above
-2. Wait for the environment to load (~2-3 minutes)
-3. Open `mean_reversion_demo.ipynb`
-4. Run all cells!
+## Run it on real data
 
-### Option 2: Local Installation
-1. Clone the repository:
 ```bash
-git clone https://github.com/josetraderx/mean_reversion_OU.git
-cd mean_reversion_OU
-```
-2. Install requirements:
-```bash
+git clone https://github.com/thedatawithjose/Mean_Reversion_OU.git
+cd Mean_Reversion_OU
 pip install -r requirements.txt
+
+python main.py --symbol AAPL --start 2015-01-01 --end 2024-12-31
+python main.py --symbol AAPL --plot          # with charts
+python main.py --help                        # window, entry, costs, execution lag
 ```
 
-## 📊 Usage
+The script prints the strategy against buy and hold (total return, CAGR, volatility, Sharpe, max drawdown, trades, time in market), plus how often the fitted model showed mean reversion and the median half-life.
 
-### Interactive Notebook (Online)
-The `mean_reversion_demo.ipynb` provides a step-by-step walkthrough with:
-- Real data fetching
-- Parameter estimation visualization
-- Live backtesting results
-- Interactive plots
+Prefer a notebook? Open `mean_reversion_demo.ipynb` locally, or use the Binder or Colab badges above.
 
-### Command Line (Local)
-Run the main script:
+## Tests
+
 ```bash
-python main.py
-```
-The script will prompt you for:
-- Stock ticker symbol (e.g., AAPL)
-- Start date (YYYY-MM-DD)
-- End date (YYYY-MM-DD)
-
-## 📈 Example Output
-```yaml
-===== Mean Reversion Strategy Backtest Summary =====
-Symbol: AAPL
-Date Range: 2020-01-01 to 2023-01-01
-Total Trading Days: 756
-Initial Capital: 10000
-Final Portfolio Value: 11230.45
-Total Return: 12.30%
-
-Estimated Parameters:
-  mu: 150.10    # Mean level
-  theta: 0.18   # Mean reversion speed
-  sigma: 4.32   # Volatility
+pytest
 ```
 
-## 📋 Requirements
-- **Python 3.8+**
-- Core Libraries:
-  - pandas
-  - numpy
-  - scipy
-  - matplotlib
-  - yfinance
-  - jupyter (for notebooks)
+- The estimator recovers known parameters from a long simulated OU path.
+- Changing future prices does not change any earlier z-score or position (no look-ahead).
+- Entry and exit rules, execution delay, costs and drawdown are checked against small examples worked out by hand.
 
-All dependencies are listed in `requirements.txt`
+## Project structure
 
-## ⚠️ Disclaimer
-- This project is for educational and research purposes only
-- Past performance does not guarantee future results
-- Trade at your own risk
-- Always validate strategies with paper trading first
+```
+core/
+  estimator.py   OU parameters from an AR(1) fit (closed form)
+  strategy.py    rolling fit, z-scores and positions
+  backtester.py  execution delay, costs, performance summary
+  simulator.py   OU and random-walk generators for tests
+  visualizer.py  price with bands, equity vs buy and hold
+examples/synthetic_check.py
+tests/
+main.py                    command-line backtest on real data
+mean_reversion_demo.ipynb  the same steps in a notebook
+```
 
-## 📜 License
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+## Limitations
 
-## 🤝 Contributing
-Contributions are welcome! Please feel free to submit a Pull Request.
+- **One asset, daily closes.** No intraday data, no pairs or spreads, which is where mean reversion is more often found.
+- **Parameter choices.** The window (252 days), entry (±1) and exit (0) are fixed by hand. Trying many values and keeping the best one overstates future results.
+- **Data.** Yahoo Finance adjusted closes. Survivorship bias and data errors are not handled.
+- **Costs.** A flat 5 bps. No slippage model, borrowing cost for shorts, or market impact.
+- **Statistics.** No significance test of the mean reversion itself (for example an ADF test), and no correction for multiple testing.
 
-## 📧 Contact
-For questions and feedback, please open an issue or reach out through GitHub.
+## Disclaimer
+
+For education and research only. Not investment advice.
